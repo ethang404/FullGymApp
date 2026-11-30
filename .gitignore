@@ -1,2 +1,6 @@
 # Root-level tooling deps (husky, lint-staged). backend/ and frontend/ have their own .gitignore.
 node_modules/
+
+# Editor folders (VS Code / Visual Studio) - matches at any depth, so backend/ and frontend/ too
+.vscode/
+.vs/

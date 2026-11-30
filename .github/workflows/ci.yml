@@ -77,9 +77,7 @@ jobs:
           cache: npm
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
-      # TODO: drop the geminiRecipeParser skip once its known failing test is fixed.
-      # (Passing testPathIgnorePatterns on the CLI replaces Jest's default, so /node_modules/ is repeated.)
-      - run: npm test -- --ci --testPathIgnorePatterns=/node_modules/ --testPathIgnorePatterns=geminiRecipeParser
+      - run: npm test -- --ci
 
   check-frontend:
     name: check (frontend)
