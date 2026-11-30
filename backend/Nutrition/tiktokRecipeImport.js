@@ -1,5 +1,6 @@
 const { DataError } = require("../error");
-const { extractRecipeFromCaption } = require("./geminiRecipeParser");
+const { callGemini, GeminiError } = require("../AI/geminiClient");
+const recipePrompt = require("../AI/prompts/recipeFromCaption");
 
 // ---------------------------------------------
 // TikTok recipe import — v1 is caption-only: no transcript/subtitle scraping.
@@ -68,15 +69,38 @@ async function fetchOembed(rawUrl, fetchImpl) {
 	return data; // { title, author_name, thumbnail_url, ... }
 }
 
+// Sends the caption to Gemini and returns { name, servings, ingredients, instructions }.
+// Gemini failures (GeminiError) become a user-facing DataError here; the raw
+// details were already logged by geminiClient.
+async function extractRecipeFromCaption(captionText, fetchImpl) {
+	let raw;
+	try {
+		raw = await callGemini({
+			prompt: recipePrompt.buildPrompt(captionText),
+			schema: recipePrompt.schema,
+			config: recipePrompt.config,
+			fetchImpl,
+		});
+	} catch (err) {
+		if (err instanceof GeminiError) throw new DataError("Couldn't process that TikTok video right now. Try again later.");
+		throw err;
+	}
+
+	const recipe = recipePrompt.validate(raw);
+	if (!recipe) throw new DataError("Couldn't find a recipe in that TikTok video.");
+	return recipe;
+}
+
 /**
  * `fetchImpl` is injectable for tests; defaults to global fetch (Node 18+).
- * Same fetchImpl is threaded into geminiRecipeParser so tests only need to
- * mock one function, keyed off request URL.
+ * Same fetchImpl is passed to callGemini so tests only need to mock one
+ * function, keyed off request URL.
  */
 async function importTikTokRecipe(rawUrl, { fetchImpl = fetch } = {}) {
+	// fetchOembed already rejects blank captions, so Gemini only sees real text
 	const oembed = await fetchOembed(rawUrl, fetchImpl);
 
-	const parsed = await extractRecipeFromCaption(oembed.title, { fetchImpl });
+	const parsed = await extractRecipeFromCaption(oembed.title, fetchImpl);
 
 	return {
 		source_url: rawUrl,
@@ -107,5 +131,5 @@ module.exports = {
 	isTikTokUrl,
 	importTikTokRecipe,
 	// exported for unit tests
-	_internal: { fetchOembed, TIKTOK_HOST_RE },
+	_internal: { fetchOembed, extractRecipeFromCaption, TIKTOK_HOST_RE },
 };

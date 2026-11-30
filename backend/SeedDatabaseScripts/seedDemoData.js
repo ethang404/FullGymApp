@@ -7,6 +7,10 @@
 //   alice / Alice   second account with a little of everything: 3 workouts, 3 recipes, diary for today and yesterday.
 //   bob / Bob       same as Alice - a third account for multi-user testing.
 //
+// All three are friends with each other, with different share settings so the friend profile shows both
+// shared and hidden sections (see FRIENDSHIPS below). And all three are in three groups, with Ethan as
+// owner of one, admin of one and a plain member of one (see GROUPS below).
+//
 // Also seeds the full exercise catalog and every food the users need, including the ingredients for
 // https://www.skinnytaste.com/tzatziki/ - so "Import from a link" with that URL matches every ingredient.
 //
@@ -31,11 +35,16 @@ const {
 	sets: SetsModel,
 	recipe: RecipeModel,
 	diaryEntries: DiaryEntryModel,
+	friendships: FriendshipsModel,
+	groups: GroupsModel,
 } = require("../models/modelInits");
 const sequelize = require("../models/db");
 const exercisesSeededList = require("./tempExercises");
 const nutritionService = require("../Nutrition/service");
 const usersService = require("../Users/service");
+const friendsService = require("../Friends/service");
+const groupsService = require("../Groups/service");
+const { friendshipPair } = require("../utils/social");
 
 // ---------------- Users ----------------
 
@@ -59,6 +68,59 @@ const PEOPLE = {
 	alice: { userName: "alice", password: "Alice", firstName: "Alice", lastName: "Anderson", profile: {} },
 	bob: { userName: "bob", password: "Bob", firstName: "Bob", lastName: "Baker", profile: {} },
 };
+
+// ---------------- Friendships ----------------
+// [requester, accepter, what the requester shares, what the accepter shares]. Share settings are patches over the
+// friend_permissions defaults (workouts + recipes on, diary + goals off) - {} keeps the defaults.
+
+const FRIENDSHIPS = [
+	//best case: both share everything, so each one's friend profile shows every section
+	["ethan", "alice", { diary: true, goals: true }, { diary: true, goals: true }],
+	//defaults both ways: workouts + recipes visible, diary + goals hidden
+	["ethan", "bob", {}, {}],
+	//one-sided: Alice only shares workouts with Bob, Bob keeps the defaults
+	["alice", "bob", { recipes: false }, {}],
+];
+
+// ---------------- Groups ----------------
+// Ethan has a different role in each, so the app's owner / admin / member views all have something to show.
+// Each uses a different join_policy, so seeding runs all three ways of getting in (see ensureGroup).
+
+const GROUPS = [
+	{
+		//Ethan: owner
+		name: "Hypertrophy Collective",
+		description: "Push/pull/legs crew. Post your PRs, chase the weekly volume target.",
+		join_policy: "open",
+		owner: "ethan",
+		members: [
+			{ user: "alice", role: "member" },
+			{ user: "bob", role: "member" },
+		],
+	},
+	{
+		//Ethan: admin
+		name: "Morning Iron Club",
+		description: "5am lifters. Check in before sunrise.",
+		join_policy: "request",
+		owner: "alice",
+		members: [
+			{ user: "ethan", role: "admin" },
+			{ user: "bob", role: "member" },
+		],
+	},
+	{
+		//Ethan: member
+		name: "Meal Prep Kitchen",
+		description: "Sunday batch cooking - share the recipes that hit your macros.",
+		join_policy: "invite_only",
+		owner: "bob",
+		members: [
+			{ user: "ethan", role: "member" },
+			{ user: "alice", role: "member" },
+		],
+	},
+];
 
 // ---------------- Foods ----------------
 // nutrient_amount is the amount AT serving_sizes[0]'s weight - CreateFood normalizes to per-100g from there.
@@ -498,6 +560,70 @@ async function seedSimpleDiary(user, foodsByName) {
 	console.log(`- Logged ${rows.length} diary entries for ${user.user_name}.`);
 }
 
+// Friend request + accept + share settings, through the same service calls as POST /friends/requests,
+// POST /friends/requests/:id/accept and PATCH /friends/:id/permissions - so the row is stored smaller-id-first and
+// both friend_permissions rows exist. Already friends -> left alone (keeps any share settings changed in the app).
+// A leftover pending request between the two gets accepted.
+async function ensureFriendship(requester, accepter, requesterShares, accepterShares) {
+	const label = `${requester.user_name} <-> ${accepter.user_name}`;
+	const existing = await FriendshipsModel.findOne({ where: friendshipPair(requester.user_id, accepter.user_id) });
+
+	if (existing?.status === "accepted") {
+		console.log(`- ${label} already friends, skipping.`);
+		return;
+	}
+
+	if (existing) {
+		//pending: whoever didn't send it has to be the one accepting
+		const otherSide = existing.requested_by === requester.user_id ? accepter : requester;
+		await friendsService.acceptRequest(existing.id, otherSide.user_id);
+	} else {
+		const request = await friendsService.sendRequest(requester.user_id, accepter.user_id);
+		await friendsService.acceptRequest(request.id, accepter.user_id);
+	}
+
+	if (Object.keys(requesterShares).length) await friendsService.updatePermissions(requester.user_id, accepter.user_id, requesterShares);
+	if (Object.keys(accepterShares).length) await friendsService.updatePermissions(accepter.user_id, requester.user_id, accepterShares);
+	console.log(`- ${label} are now friends.`);
+}
+
+// Group + memberships, through the same service calls as the /groups endpoints. How a member gets in follows the
+// group's join_policy, like in the app:
+//   open        -> they join                       (POST /groups/:id/join)
+//   request     -> they ask, the owner approves    (join -> pending, then POST /groups/:id/requests/:user_id/approve)
+//   invite_only -> the owner invites, they accept  (POST /groups/:id/invites, then POST /groups/:id/invites/accept)
+// then admins get promoted by the owner (PATCH /groups/:id/members/:user_id). A group with this name and owner
+// already there -> left alone.
+async function ensureGroup(spec, usersByKey) {
+	const owner = usersByKey[spec.owner];
+	const existing = await GroupsModel.findOne({ where: { name: spec.name, created_by: owner.user_id } });
+	if (existing) {
+		console.log(`- Group "${spec.name}" already exists, skipping.`);
+		return;
+	}
+
+	const group = await groupsService.createGroup(owner.user_id, { name: spec.name, description: spec.description, join_policy: spec.join_policy });
+
+	for (const { user, role } of spec.members) {
+		const memberId = usersByKey[user].user_id;
+
+		if (spec.join_policy === "open") {
+			await groupsService.joinGroup(group.id, memberId);
+		} else if (spec.join_policy === "request") {
+			await groupsService.joinGroup(group.id, memberId); //-> pending
+			await groupsService.approveRequest(group.id, owner.user_id, memberId);
+		} else {
+			await groupsService.inviteMember(group.id, owner.user_id, memberId); //-> invited
+			await groupsService.acceptInvite(group.id, memberId);
+		}
+
+		if (role === "admin") await groupsService.updateMemberRole(group.id, owner.user_id, memberId, "admin");
+	}
+
+	const roles = spec.members.map((m) => `${m.user} (${m.role})`).join(", ");
+	console.log(`- Created group "${spec.name}" (${spec.join_policy}): ${spec.owner} (owner), ${roles}.`);
+}
+
 // --fresh: delete the three demo users (and everything they own) so the seed starts clean.
 // Shared foods survive with submitted_by cleared, and get reused below.
 async function deleteDemoUsers() {
@@ -554,6 +680,14 @@ async function runSeed(fresh) {
 	await seedEthanDiary(usersByKey.ethan, foodsByName, ethanRecipes);
 	await seedSimpleDiary(usersByKey.alice, foodsByName);
 	await seedSimpleDiary(usersByKey.bob, foodsByName);
+
+	console.log("Friendships...");
+	for (const [requester, accepter, requesterShares, accepterShares] of FRIENDSHIPS) {
+		await ensureFriendship(usersByKey[requester], usersByKey[accepter], requesterShares, accepterShares);
+	}
+
+	console.log("Groups...");
+	for (const spec of GROUPS) await ensureGroup(spec, usersByKey);
 
 	console.log(`\nDemo data ready. Log in as ${Object.values(PEOPLE).map((p) => `${p.userName} / ${p.password}`).join(", ")}.`);
 }

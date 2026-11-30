@@ -115,6 +115,38 @@ describe("importTikTokRecipe", () => {
 		await expect(importTikTokRecipe(TIKTOK_URL, { fetchImpl })).rejects.toThrow(/couldn't find a recipe/i);
 	});
 
+	test("Gemini says is_recipe but finds no ingredients", async () => {
+		const fetchImpl = mockFetch({
+			oembed: oembedOkResponse({ title: "some caption", author_name: "chef" }),
+			gemini: geminiOkResponse({ is_recipe: true, ingredients: [], instructions: [] }),
+		});
+
+		await expect(importTikTokRecipe(TIKTOK_URL, { fetchImpl })).rejects.toThrow(/couldn't find a recipe/i);
+	});
+
+	test("Gemini failure maps to a generic try-again message", async () => {
+		jest.spyOn(console, "error").mockImplementation(() => {});
+		const fetchImpl = mockFetch({
+			oembed: oembedOkResponse({ title: "Turkey meatballs! 2 lbs ground turkey", author_name: "chef" }),
+			gemini: { ok: false, status: 500, text: async () => "internal error" },
+		});
+
+		await expect(importTikTokRecipe(TIKTOK_URL, { fetchImpl })).rejects.toThrow(/try again later/i);
+		console.error.mockRestore();
+	});
+
+	test("missing Gemini API key maps to a generic try-again message", async () => {
+		jest.spyOn(console, "error").mockImplementation(() => {});
+		delete process.env.GEMINI_API_KEY;
+		const fetchImpl = mockFetch({
+			oembed: oembedOkResponse({ title: "Turkey meatballs! 2 lbs ground turkey", author_name: "chef" }),
+			gemini: geminiOkResponse({ is_recipe: true, ingredients: ["x"], instructions: [] }),
+		});
+
+		await expect(importTikTokRecipe(TIKTOK_URL, { fetchImpl })).rejects.toThrow(/try again later/i);
+		console.error.mockRestore();
+	});
+
 	test("oembed timeout maps to a friendly message", async () => {
 		const fetchImpl = jest.fn().mockRejectedValue(Object.assign(new Error("aborted"), { name: "AbortError" }));
 		await expect(importTikTokRecipe(TIKTOK_URL, { fetchImpl })).rejects.toThrow(/too long/i);

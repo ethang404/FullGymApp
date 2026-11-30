@@ -31,12 +31,17 @@ async function getHiddenUserIds(user_id) {
 	return [...blocked_ids, ...banned.map((row) => row.user_id)];
 }
 
-//adds "not written by anyone hidden from me" to a where.
-//This REPLACES where.user_id, so don't use it on a query that already filters by user_id -
-//check getHiddenUserIds directly instead (see getUserPosts)
+//Take original where statement, and make sure we don't show any user_id's
+//that are in hidden_user_ids
 async function excludeHiddenUsers(where, user_id) {
 	const hidden_user_ids = await getHiddenUserIds(user_id);
-	if (hidden_user_ids.length > 0) where.user_id = { [Op.notIn]: hidden_user_ids };
+	if (hidden_user_ids.length === 0) return where;
+
+	//doesn't touch original passed in where
+	//creates new object
+	where = {
+		[Op.and]: [where, { user_id: { [Op.notIn]: hidden_user_ids } }],
+	};
 	return where;
 }
 

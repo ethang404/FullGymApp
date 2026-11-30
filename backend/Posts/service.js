@@ -150,7 +150,7 @@ async function getGroupFeed(group_id, user_id, { cursor, limit }) {
 }
 
 async function getUserPosts(target_user_id, user_id, { cursor, limit }) {
-	//can't use excludeHiddenUsers here - it would replace the user_id filter below and return everyone's posts
+	//can't see blocked user's posts
 	const hidden_ids = await getHiddenUserIds(user_id);
 	if (hidden_ids.includes(target_user_id)) throw new ForbiddenError("We can't find this user's posts");
 
@@ -281,7 +281,10 @@ async function saveRecipe(post_id, user_id) {
 		if (!original || original.is_deleted) throw new NotFoundError("This recipe is no longer available");
 
 		//Create new recipe with same details as original but owned by me
-		const copy = await recipeModel.create({ user_id, name: original.name, description: original.description, servings: original.servings }, { transaction: t });
+		const copy = await recipeModel.create(
+			{ user_id, name: original.name, description: original.description, servings: original.servings },
+			{ transaction: t },
+		);
 
 		//Grab original ingredients but with new recipe id
 		const rows = original.recipeIngredients.map((ing) => ({
