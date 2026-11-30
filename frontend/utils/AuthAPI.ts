@@ -3,8 +3,11 @@
 
 import axios, { AxiosError, InternalAxiosRequestConfig, AxiosResponse } from "axios";
 import { clearTokens, getAccessToken, getRefreshToken, saveTokens } from "./tokenHandler";
+import Constants from "expo-constants";
 
-const baseURL = process.env.EXPO_PUBLIC_BACKEND_URL;
+//hostUri looks like "192.168.1.236:8081" (Metro's port), so swap in the backend's port
+const devHost = Constants.expoConfig?.hostUri?.split(":")[0];
+const baseURL = process.env.EXPO_PUBLIC_BACKEND_URL || (devHost ? `http://${devHost}:8000` : undefined);
 
 //instance handles everything except certain login things
 //also used by verifyToken
