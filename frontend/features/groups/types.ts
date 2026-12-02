@@ -8,6 +8,7 @@ export interface Group {
 	name: string;
 	description: string | null;
 	join_policy: JoinPolicy;
+	member_count?: number; //TODO: backend doesn't return this yet - GroupCard hides the count until it does
 }
 
 export type GroupRole = "owner" | "admin" | "member";
