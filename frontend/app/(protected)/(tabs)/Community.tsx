@@ -37,8 +37,8 @@ export default function Community() {
 	const groups = useMyGroups(); //groups.groups is only my active groups - invites are in groups.invites
 	const feed = useFeed();
 
-	// search narrows the squads + friends rows on this device; the feed isn't filtered
-	// TODO: on Explore, search should hit the server instead (searchGroups / user search)
+	//search filters down the squads + friends rows
+	//Explore tab would use backend
 	const query = search.trim().toLowerCase();
 	const shownGroups = query
 		? groups.groups.filter((g) => g.name.toLowerCase().includes(query) || g.description?.toLowerCase().includes(query))

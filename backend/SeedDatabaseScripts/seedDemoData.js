@@ -9,7 +9,8 @@
 //
 // All three are friends with each other, with different share settings so the friend profile shows both
 // shared and hidden sections (see FRIENDSHIPS below). And all three are in three groups, with Ethan as
-// owner of one, admin of one and a plain member of one (see GROUPS below).
+// owner of one, admin of one and a plain member of one (see GROUPS below). Each user has public posts and
+// posts in groups, with likes and comments from the others (see POSTS below).
 //
 // Also seeds the full exercise catalog and every food the users need, including the ingredients for
 // https://www.skinnytaste.com/tzatziki/ - so "Import from a link" with that URL matches every ingredient.
@@ -37,6 +38,7 @@ const {
 	diaryEntries: DiaryEntryModel,
 	friendships: FriendshipsModel,
 	groups: GroupsModel,
+	posts: PostsModel,
 } = require("../models/modelInits");
 const sequelize = require("../models/db");
 const exercisesSeededList = require("./tempExercises");
@@ -44,6 +46,7 @@ const nutritionService = require("../Nutrition/service");
 const usersService = require("../Users/service");
 const friendsService = require("../Friends/service");
 const groupsService = require("../Groups/service");
+const postsService = require("../Posts/service");
 const { friendshipPair } = require("../utils/social");
 
 // ---------------- Users ----------------
@@ -119,6 +122,98 @@ const GROUPS = [
 			{ user: "ethan", role: "member" },
 			{ user: "alice", role: "member" },
 		],
+	},
+];
+
+// ---------------- Posts ----------------
+// Every post shares exactly one thing (createPost enforces it): { workout: "latest" } is the author's most recent
+// workout, { recipe: "<name>" } is one of the author's recipes. group: a name from GROUPS -> a group post,
+// left out -> public. hoursAgo backdates the post (and its comments after it) so feeds have a spread of times -
+// some inside "today", some a few days back, for testing time-window filters.
+// likes / comments come from the other users, in order.
+
+const POSTS = [
+	// Public
+	{
+		author: "ethan",
+		workout: "latest",
+		caption: "Bench finally moving again after the deload. 10 weeks of PPL paying off.",
+		hoursAgo: 2,
+		likes: ["alice", "bob"],
+		comments: [
+			["alice", "Those numbers are climbing fast!"],
+			["bob", "What's your split looking like next block?"],
+			["ethan", "Same PPL, just adding a 4th day for arms."],
+		],
+	},
+	{
+		author: "ethan",
+		recipe: "Homemade Tzatziki",
+		caption: "Skinnytaste's tzatziki. Goes with everything, especially the salmon.",
+		hoursAgo: 28,
+		likes: ["alice"],
+		comments: [["alice", "Making this tonight."]],
+	},
+	{
+		author: "alice",
+		recipe: "Alice's Salmon Plate",
+		caption: "Post-workout recovery plate. Simple and high protein.",
+		hoursAgo: 5,
+		likes: ["ethan"],
+		comments: [["ethan", "Try it with the tzatziki I posted."]],
+	},
+	{
+		author: "bob",
+		workout: "latest",
+		caption: "Full body C done. Squats felt heavy but got every rep.",
+		hoursAgo: 30,
+		likes: [],
+		comments: [],
+	},
+
+	// Group posts - one per group, plus a second in Meal Prep Kitchen
+	{
+		author: "ethan",
+		group: "Hypertrophy Collective",
+		workout: "latest",
+		caption: "Weekly volume target hit. Who's next?",
+		hoursAgo: 1,
+		likes: ["alice", "bob"],
+		comments: [
+			["bob", "Hitting legs tomorrow, I'll get there."],
+			["alice", "Already done for the week 💪"],
+		],
+	},
+	{
+		author: "alice",
+		group: "Morning Iron Club",
+		workout: "latest",
+		caption: "5:15am check-in. Bench + squats before work.",
+		hoursAgo: 20,
+		likes: ["ethan", "bob"],
+		comments: [["ethan", "Earliest one yet!"]],
+	},
+	{
+		author: "bob",
+		group: "Meal Prep Kitchen",
+		recipe: "Bob's Chicken & Broccoli",
+		caption: "Sunday prep: 5 lunches done in 40 minutes.",
+		hoursAgo: 48,
+		likes: ["ethan"],
+		comments: [
+			["ethan", "How long does it keep in the fridge?"],
+			["bob", "Four days easy."],
+			["alice", "Stealing this."],
+		],
+	},
+	{
+		author: "ethan",
+		group: "Meal Prep Kitchen",
+		recipe: "Chicken & Rice Bowl",
+		caption: "The weekday lunch. Nothing fancy, hits the macros every time.",
+		hoursAgo: 72,
+		likes: ["bob"],
+		comments: [],
 	},
 ];
 
@@ -624,6 +719,64 @@ async function ensureGroup(spec, usersByKey) {
 	console.log(`- Created group "${spec.name}" (${spec.join_policy}): ${spec.owner} (owner), ${roles}.`);
 }
 
+// Posts, likes and comments through the same service calls as POST /posts, POST /posts/:id/like and
+// POST /posts/:id/comments - so they pass the same checks as the app (own attachment, group membership, can see
+// the post). Then created_at is backdated by hand: the services always stamp "now".
+// Skipped if any demo user already has posts.
+async function seedPosts(usersByKey) {
+	const demoUserIds = Object.values(usersByKey).map((u) => u.user_id);
+	const existing = await PostsModel.count({ where: { user_id: demoUserIds } });
+	if (existing > 0) {
+		console.log(`- Demo users already have ${existing} posts, skipping.`);
+		return;
+	}
+
+	const backdate = (table, id, date) =>
+		sequelize.query(`UPDATE ${table} SET created_at = :date, updated_at = :date WHERE id = :id`, { replacements: { date, id } });
+
+	let commentCount = 0;
+	let likeCount = 0;
+
+	for (const spec of POSTS) {
+		const author = usersByKey[spec.author];
+		const data = { caption: spec.caption, visibility: "public" };
+
+		if (spec.group) {
+			const groupSpec = GROUPS.find((g) => g.name === spec.group);
+			const group = await GroupsModel.findOne({ where: { name: spec.group, created_by: usersByKey[groupSpec.owner].user_id } });
+			data.visibility = "group";
+			data.group_id = group.id;
+		}
+
+		if (spec.workout) {
+			const workout = await WorkoutsModel.findOne({ where: { user_id: author.user_id }, order: [["workout_date", "DESC"]] });
+			data.workout_id = workout.workout_id;
+		} else {
+			const recipe = await RecipeModel.findOne({ where: { user_id: author.user_id, name: spec.recipe, is_deleted: false } });
+			data.recipe_id = recipe.recipe_id;
+		}
+
+		const post = await postsService.createPost(author.user_id, data);
+		const postedAt = new Date(Date.now() - spec.hoursAgo * 60 * 60 * 1000);
+		await backdate("posts", post.id, postedAt);
+
+		for (const liker of spec.likes) {
+			await postsService.likePost(post.id, usersByKey[liker].user_id);
+			likeCount++;
+		}
+
+		//comments land 20 minutes apart after the post, so they read in order
+		for (const [i, [commenter, body]] of spec.comments.entries()) {
+			const comment = await postsService.addComment(post.id, usersByKey[commenter].user_id, body);
+			await backdate("post_comments", comment.id, new Date(postedAt.getTime() + (i + 1) * 20 * 60 * 1000));
+			commentCount++;
+		}
+	}
+
+	const groupPosts = POSTS.filter((p) => p.group).length;
+	console.log(`- Created ${POSTS.length} posts (${POSTS.length - groupPosts} public, ${groupPosts} in groups), ${likeCount} likes, ${commentCount} comments.`);
+}
+
 // --fresh: delete the three demo users (and everything they own) so the seed starts clean.
 // Shared foods survive with submitted_by cleared, and get reused below.
 async function deleteDemoUsers() {
@@ -688,6 +841,9 @@ async function runSeed(fresh) {
 
 	console.log("Groups...");
 	for (const spec of GROUPS) await ensureGroup(spec, usersByKey);
+
+	console.log("Posts...");
+	await seedPosts(usersByKey);
 
 	console.log(`\nDemo data ready. Log in as ${Object.values(PEOPLE).map((p) => `${p.userName} / ${p.password}`).join(", ")}.`);
 }

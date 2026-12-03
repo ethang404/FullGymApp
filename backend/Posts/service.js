@@ -169,6 +169,10 @@ async function getPublicFeed(user_id, { cursor, limit }) {
 	return { posts: await addCounts(posts, user_id), next_cursor };
 }
 
+async function getUserFeed(user_id, { cursor, limit }) {
+	//query here
+}
+
 // Body: { visibility?, group_id?, workout_id? | recipe_id? | diary_log_id?, caption? }
 //also check that only 1 attachment/length of caption. 500 error, but check anyway
 async function createPost(user_id, data) {

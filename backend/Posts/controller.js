@@ -11,6 +11,12 @@ async function getPublicFeed(req, res) {
 	return res.status(200).json(feed);
 }
 
+async function getUserFeed(req, res) {
+	const { cursor, limit } = req.query;
+	const feed = await service.getUserFeed(req.user_id, { cursor, limit }); //{ posts, next_cursor }
+	return res.status(200).json(feed);
+}
+
 // Body needs: { visibility, group_id?, workout_id? | recipe_id?, caption? }
 async function createPost(req, res) {
 	const post = await service.createPost(req.user_id, req.body);
@@ -87,6 +93,7 @@ async function deleteComment(req, res) {
 
 module.exports = {
 	getPublicFeed,
+	getUserFeed,
 	createPost,
 	getPost,
 	updatePost,

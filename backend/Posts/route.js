@@ -17,7 +17,9 @@ router.use(verifyToken, blockGuest);
 // Posts
 // ---------------------------------------------
 // have to put before "/:id" or it will think "public" is an id
+
 router.get("/public", controller.getPublicFeed); //e.g. /posts/public?cursor=...&limit=20
+router.get("/feed", controller.getUserFeed); //e.g. /posts/feed?cursor=...&limit=20..this will be all posts from friends + groups for ME aggregated
 router.post("/", controller.createPost); //body: { visibility, group_id?, workout_id? | recipe_id?, caption? }
 router.get("/:id", controller.getPost); //post + its attachment, checked against the post's visibility
 router.patch("/:id", controller.updatePost); //author only. body: { caption }
